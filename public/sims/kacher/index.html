@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kacher (Tesla coil) · simulation · Megumi Joy</title>
+<link rel="icon" href="data:,">
+<meta name="description" content="Hand-wound kacher on a MOSFET with a gate driver: SPICE simulation and an interactive 3D model.">
+<style>
+  :root { color-scheme: dark; --bg:#0b0e14; --fg:#e6e8ee; --dim:#8a93a6; --acc:#7cc4ff; --arc:#c9b6ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, sans-serif; }
+  header { padding:20px 24px 8px; max-width:1100px; margin:0 auto; }
+  header a { color:var(--acc); text-decoration:none; }
+  h1 { font-size:22px; margin:6px 0 4px; }
+  .sub { color:var(--dim); margin:0; }
+  main { max-width:1100px; margin:0 auto; padding:8px 24px 40px; display:grid; gap:16px; grid-template-columns: 1.4fr 1fr; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  #view { width:100%; aspect-ratio: 4/3; border-radius:12px; background:#05070b; display:block; touch-action:none; }
+  .panel { background:#121722; border-radius:12px; padding:14px 16px; }
+  .stats { display:grid; grid-template-columns: 1fr 1fr; gap:10px; margin:0 0 10px; }
+  .stat b { display:block; font-size:20px; font-variant-numeric: tabular-nums; }
+  .stat span { color:var(--dim); font-size:12px; }
+  canvas.plot { width:100%; height:130px; display:block; margin:6px 0 2px; }
+  .lbl { color:var(--dim); font-size:12px; margin-top:8px; }
+  .row { display:flex; gap:10px; align-items:center; margin-top:10px; }
+  button { background:#1d2433; color:var(--fg); border:0; border-radius:8px; padding:8px 12px; font:inherit; cursor:pointer; }
+  button:hover { background:#273049; }
+  input[type=range] { flex:1; accent-color: var(--acc); }
+  .note { color:var(--dim); font-size:13px; }
+  .note p { margin:6px 0; }
+  code { color:#cfd6e6; }
+</style>
+</head>
+<body>
+<header>
+  <a href="/">← Megumi Joy</a>
+  <h1>Kacher on a MOSFET with a gate driver</h1>
+  <p class="sub">A hand-wound coil from university, rebuilt as a SPICE model and an interactive 3D view.</p>
+</header>
+<main>
+  <div>
+    <canvas id="view" aria-label="3D model of the coil"></canvas>
+    <div class="row">
+      <button id="play">Pause</button>
+      <input id="time" type="range" min="0" max="119" value="0" aria-label="Simulation time">
+      <span id="tlabel" class="note">0 µs</span>
+    </div>
+    <p class="note">Drag to rotate. The glow and the arcs follow the simulated voltage at the top of the secondary.</p>
+  </div>
+  <div class="panel">
+    <div class="stats">
+      <div class="stat"><b id="sv">–</b><span>Top voltage now, kV</span></div>
+      <div class="stat"><b>615 kHz</b><span>Resonance</span></div>
+      <div class="stat"><b>3 / ~1000</b><span>Primary / secondary turns</span></div>
+      <div class="stat"><b>12 V</b><span>Supply</span></div>
+    </div>
+    <div class="lbl">Peak voltage at the top, kV, first 600 µs. Each drop is an arc discharge.</div>
+    <canvas class="plot" id="env"></canvas>
+    <div class="lbl">Three cycles in steady state: top voltage (violet), switch node (blue)</div>
+    <canvas class="plot" id="wave"></canvas>
+    <div class="note">
+      <p>The MOSFET switches on the sign of the secondary current, so the coil drives itself at its own resonance. Sharp driver edges keep switching losses low.</p>
+      <p>Air breaks down at about 20 kV here, which matches the 1.5 cm arc of the real coil. In continuous mode the model draws 2–4 A from 12 V, more than a 1 A supply, so the real coil most likely ran in bursts.</p>
+      <p>Former diameter, wire and coupling are assumed. This is a model of the principle, not of exact numbers. Netlist: <a href="kacher.cir" style="color:var(--acc)">kacher.cir</a> (ngspice).</p>
+    </div>
+  </div>
+</main>
+<noscript><p style="max-width:1100px;margin:0 auto;padding:0 24px">Interactive view needs JavaScript. Results: resonance 615 kHz, top voltage above 20 kV, 3 primary turns, about 1000 secondary turns, 12 V supply.</p></noscript>
+<script type="importmap">{ "imports": { "three": "./three.module.min.js" } }</script>
+<script type="module">
+import * as THREE from 'three';
+const data = await (await fetch('kacher.json')).json();
+const N = data.env_kv.length, VMAX = Math.max(...data.env_kv), ARC = 20;
+
+// ---------- plots ----------
+function plot(id, series, opts = {}) {
+  const c = document.getElementById(id), r = devicePixelRatio || 1;
+  c.width = c.clientWidth * r; c.height = c.clientHeight * r;
+  const g = c.getContext('2d'); g.scale(r, r);
+  const W = c.clientWidth, H = c.clientHeight;
+  g.clearRect(0, 0, W, H);
+  const lo = opts.lo ?? Math.min(...series.flatMap(s => s.y)), hi = opts.hi ?? Math.max(...series.flatMap(s => s.y));
+  const y = v => H - 6 - (v - lo) / (hi - lo || 1) * (H - 12);
+  if (opts.line != null) { g.strokeStyle = '#3a4256'; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(0, y(opts.line)); g.lineTo(W, y(opts.line)); g.stroke(); g.setLineDash([]); }
+  for (const s of series) {
+    g.strokeStyle = s.color; g.lineWidth = 1.6; g.beginPath();
+    s.y.forEach((v, i) => { const x = i / (s.y.length - 1) * W; i ? g.lineTo(x, y(v)) : g.moveTo(x, y(v)); });
+    g.stroke();
+  }
+  if (opts.cursor != null) { const x = opts.cursor * W; g.strokeStyle = '#7cc4ff'; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H); g.stroke(); }
+}
+const mid = data.wave_mid, vmidMax = Math.max(...mid), wkv = data.wave_kv, wk = Math.max(...wkv.map(Math.abs));
+function drawPlots(k) {
+  plot('env', [{ y: data.env_kv, color: '#c9b6ff' }], { lo: 0, line: ARC, cursor: k / (N - 1) });
+  plot('wave', [{ y: wkv.map(v => v / wk), color: '#c9b6ff' }, { y: mid.map(v => v / vmidMax * 0.5 - 0.25), color: '#7cc4ff' }], { lo: -1.05, hi: 1.05 });
+}
+
+// ---------- 3D ----------
+const canvas = document.getElementById('view');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0x05070b, 8, 20);
+const cam = new THREE.PerspectiveCamera(38, 4 / 3, 0.1, 100);
+scene.add(new THREE.HemisphereLight(0x9fb4ff, 0x1a1208, 0.7));
+const key = new THREE.DirectionalLight(0xffffff, 1.4); key.position.set(4, 6, 5); scene.add(key);
+
+const copper = new THREE.MeshStandardMaterial({ color: 0xc07a45, metalness: 0.9, roughness: 0.35 });
+const enamel = new THREE.MeshStandardMaterial({ color: 0x8a4a26, metalness: 0.7, roughness: 0.45 });
+// base board
+const board = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.08, 2.2), new THREE.MeshStandardMaterial({ color: 0x1f5a35, roughness: 0.7 }));
+board.position.y = -0.04; scene.add(board);
+const chip = (w, d, h, x, z, col) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshStandardMaterial({ color: col, roughness: 0.5 })); m.position.set(x, h / 2, z); scene.add(m); return m; };
+chip(0.36, 0.22, 0.08, 1.0, 0.7, 0x111111);                // driver IC
+const fet = chip(0.3, 0.12, 0.42, 1.0, 0.25, 0x161616);    // MOSFET body
+const tab = chip(0.3, 0.03, 0.3, 1.0, 0.18, 0xb9bec7); tab.position.y = 0.5; // heatsink tab
+chip(0.28, 0.28, 0.5, 1.15, -0.6, 0x203a7a);               // bulk capacitor
+// former + secondary
+const H2 = 2.4, R2 = 0.32;
+const former = new THREE.Mesh(new THREE.CylinderGeometry(R2 - 0.01, R2 - 0.01, H2 + 0.2, 48, 1, true), new THREE.MeshStandardMaterial({ color: 0xe9e4d6, roughness: 0.8, side: THREE.DoubleSide }));
+former.position.y = 0.25 + H2 / 2; scene.add(former);
+class Helix extends THREE.Curve { constructor(r, h, turns, y0) { super(); Object.assign(this, { r, h, turns, y0 }); }
+  getPoint(t, o = new THREE.Vector3()) { const a = t * this.turns * Math.PI * 2; return o.set(Math.cos(a) * this.r, this.y0 + t * this.h, Math.sin(a) * this.r); } }
+const sec = new THREE.Mesh(new THREE.TubeGeometry(new Helix(R2 + 0.004, H2, 160, 0.3), 6000, 0.006, 5), enamel); scene.add(sec);
+const prim = new THREE.Mesh(new THREE.TubeGeometry(new Helix(R2 + 0.16, 0.24, 3, 0.18), 300, 0.03, 10), copper); scene.add(prim);
+// top toroid
+const topY = 0.25 + H2 + 0.15;
+const tor = new THREE.Mesh(new THREE.TorusGeometry(0.34, 0.11, 24, 64), new THREE.MeshStandardMaterial({ color: 0xd9dde4, metalness: 1, roughness: 0.18 }));
+tor.rotation.x = Math.PI / 2; tor.position.y = topY; scene.add(tor);
+const glow = new THREE.PointLight(0xb69cff, 0, 4); glow.position.y = topY + 0.1; scene.add(glow);
+const halo = new THREE.Mesh(new THREE.SphereGeometry(0.42, 24, 16), new THREE.MeshBasicMaterial({ color: 0xa88bff, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
+halo.position.y = topY; scene.add(halo);
+// arcs
+const arcMat = new THREE.LineBasicMaterial({ color: 0xe6dcff, transparent: true, blending: THREE.AdditiveBlending });
+const arcs = [];
+for (let i = 0; i < 7; i++) { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(24 * 3), 3)); const l = new THREE.Line(g, arcMat.clone()); scene.add(l); arcs.push(l); }
+function zap(line, len) {
+  const p = line.geometry.attributes.position.array, dir = new THREE.Vector3(Math.random() - 0.5, Math.random() * 0.6 + 0.1, Math.random() - 0.5).normalize();
+  const start = new THREE.Vector3(dir.x, 0, dir.z).normalize().multiplyScalar(0.45).add(new THREE.Vector3(0, topY, 0));
+  const pt = start.clone();
+  for (let k = 0; k < 24; k++) { p.set([pt.x, pt.y, pt.z], k * 3); pt.addScaledVector(dir, len / 23); pt.x += (Math.random() - 0.5) * 0.07; pt.y += (Math.random() - 0.5) * 0.07; pt.z += (Math.random() - 0.5) * 0.07; }
+  line.geometry.attributes.position.needsUpdate = true;
+}
+
+// orbit by drag
+let az = 0.7, el = 0.32, dist = 7.2, drag = null;
+canvas.addEventListener('pointerdown', e => { drag = [e.clientX, e.clientY, az, el]; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointermove', e => { if (!drag) return; az = drag[2] - (e.clientX - drag[0]) * 0.008; el = Math.max(-0.1, Math.min(1.2, drag[3] + (e.clientY - drag[1]) * 0.006)); });
+canvas.addEventListener('pointerup', () => drag = null);
+canvas.addEventListener('wheel', e => { e.preventDefault(); dist = Math.max(4, Math.min(12, dist + e.deltaY * 0.004)); }, { passive: false });
+
+// time
+const slider = document.getElementById('time'), tl = document.getElementById('tlabel'), sv = document.getElementById('sv'), btn = document.getElementById('play');
+let playing = true, k = 0, last = performance.now(), acc = 0;
+btn.onclick = () => { playing = !playing; btn.textContent = playing ? 'Pause' : 'Play'; };
+slider.oninput = () => { k = +slider.value; playing = false; btn.textContent = 'Play'; };
+function resize() { const w = canvas.clientWidth, h = canvas.clientHeight; renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); drawPlots(k); }
+addEventListener('resize', resize); resize();
+
+function frame(now) {
+  const dt = (now - last) / 1000; last = now;
+  if (playing) { acc += dt; if (acc > 0.05) { acc = 0; k = (k + 1) % N; slider.value = k; } }
+  const kv = data.env_kv[k], f = kv / VMAX, t = now / 1000;
+  tl.textContent = data.env_t_us[k] + ' µs'; sv.textContent = kv.toFixed(1);
+  const flicker = 0.75 + 0.25 * Math.sin(t * 90) * Math.sin(t * 37);
+  glow.intensity = 6 * f * flicker; halo.material.opacity = 0.09 * f * flicker;
+  arcs.forEach((a, i) => { const on = kv > ARC * (0.75 + i * 0.05) && Math.random() < 0.55; a.visible = on; if (on) { zap(a, 0.25 + 0.6 * f * Math.random()); a.material.opacity = 0.5 + 0.5 * Math.random(); } });
+  cam.position.set(Math.cos(az) * Math.cos(el) * dist, 1.4 + Math.sin(el) * dist, Math.sin(az) * Math.cos(el) * dist);
+  cam.lookAt(0, 1.3, 0);
+  if (playing || drag) drawPlots(k); else if (frame.k !== k) { drawPlots(k); frame.k = k; }
+  renderer.render(scene, cam); requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

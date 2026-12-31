@@ -1,0 +1,32 @@
+* Kacher on MOSFETs with a driver IC. Her numbers: primary 3 turns, secondary ~1000 turns, 12 V 1 A.
+* Assumed: former 50 mm, wire 0.2 mm -> L2 ~ 10 mH, L1 ~ 0.9 uH, k ~ 0.2, top capacitance 7 pF.
+* Half-bridge: ideal driver locked to secondary base current, edges ~20 ns, Rds(on) 50 mOhm.
+* Spark: breakdown at 20 kV (about 1.5 cm in air), arc 20 kOhm.
+V12 vin 0 DC 12
+Rsup vin bus 0.3
+Cbus bus 0 1000u IC=12
+Bdrv d 0 V = v(bus)*(0.5 + 0.5*tanh(2000*i(Vsense)))
+Vdm d dm 0
+Rdrv dm mid 0.05
+Bload bus 0 I = v(d)*i(Vdm)/max(v(bus),1)
+Cfront mid 0 1n
+Cblk mid p 2u
+L1 p 0 0.9u
+L2 sb top 10m
+Rac sb sbr 60
+Vsense sbr 0 0
+Ctop top 0 7p IC=50
+Sarc top 0 ctl 0 SPARK
+Bctl ctl 0 V = abs(v(top))
+.model SPARK SW(VT=20000 VH=12000 RON=20k ROFF=1e12)
+K1 L1 L2 0.2
+.options method=gear reltol=1e-3
+.tran 2n 600u 0 2n uic
+.control
+run
+meas tran vpk MAX v(top) from=500u to=600u
+meas tran isup AVG i(V12) from=500u to=600u
+meas tran ipk MAX i(L1) from=500u to=600u
+wrdata top4.dat v(top) v(mid) i(L1)
+.endc
+.end
